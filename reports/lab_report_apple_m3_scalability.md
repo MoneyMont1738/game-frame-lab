@@ -307,7 +307,17 @@ Rendering shadows at half resolution is a strong fix at High 2560x1440 on this h
 - **Edge-aware vs original fix:** the composite step costs 0.76 ms more (95% interval +0.62 to +0.90 ms), a real cost. The total frame-time difference (-0.81 ms, interval -3.65 to +2.02 ms) is within run-to-run noise.
 - **The image barely changed.** The share of changed pixels fell only from 2.34% to 2.23%, and the largest difference stayed at about 137 out of 255.
 
-**Two predictions held, one did not.** The extra composite cost and the slightly smaller total saving appeared as predicted. The image improvement did not: most of the remaining differences are evidently not at the object outlines the filter handles, so its explanation of the artifact was incomplete. A likely remaining source is that a quarter-resolution shadow pass blurs sharp shadow boundaries wherever they fall, which no filling-in method can recover; this was not tested.
+**Two predictions held, one did not.** The extra composite cost and the slightly smaller total saving appeared as predicted. The image improvement did not: most of the remaining differences are evidently not at the object outlines the filter handles, so its explanation of the artifact was incomplete.
+
+**Where the differences actually are.** Mapping the strong differences (8 or more levels out of 255) between the baseline and the original fix across the whole frame shows three kinds:
+
+![Zoomed comparison of three kinds of difference](figures/m3_shadowfix_difference_zooms.png)
+
+1. **Contact shadows under the rings**, the most common by eye. Each ring casts a thin, sharp shadow onto the ground right beside it. With a quarter of the shadow samples, the shadow's sharp edge on the ground shifts and softens. All four nearby samples lie on the ground, the same surface as the pixel, so the edge-aware filter has nothing to reject: the information is simply not in the low-resolution samples.
+2. **Object outlines**, such as the edge of the center pillar: the stair-stepped line the edge-aware filter was built for. These are relatively few pixels.
+3. **The dark slits from the rendering bug** (section 2), where the largest differences sit. The slits are themselves a geometry error, so their depth and normal values cannot be trusted, and the half-resolution shadows make their edges blocky.
+
+This explains the result: the filter addressed the second kind, but most of the difference is the first kind, a shadow edge within one surface. (The map uses compressed copies of the baseline and original-fix frames; the edge-aware fix's own difference map was saved only on the capture Mac. Since the two fixes differ in so few pixels, the picture is expected to be nearly the same.)
 
 **Decision.** Keep the original filter. The edge-aware filter adds 0.7 ms per frame for an image difference too small to measure as an improvement. A negative result like this is still useful: it rules out one explanation and stops a cost from being added for nothing.
 
@@ -351,7 +361,7 @@ Together, the two experiments show a complete optimization loop: measure where t
 
 ## 8. Next steps
 
-1. **Find where the remaining image differences are.** The edge-aware filter ruled out object outlines as the main source. Map the differences against shadow boundaries to test whether the half-resolution shadow pass itself blurs them, and if so, test a smaller reduction (for example `--shadows-scale 0.75`) as a quality and speed trade-off.
+1. **Refine shadow edges at full resolution.** The remaining differences are mostly sharp shadow edges within one surface (section 5, "Where the differences actually are"). Extend the edge-aware filter so that when the four same-surface samples disagree strongly about the shadow, a shadow edge runs between them and that pixel is computed at full resolution. Only shadow-edge pixels pay the extra cost. Measure the cost and repeat the image check; compare with simply using more shadow pixels (`--shadows-scale 0.75`).
 2. **Fix the dark-slit rendering bug** by checking the neighboring grid cells, then re-measure, since the fix adds work to every pass.
 3. **Re-run the four noisy combinations** with a 60 second cooldown, to separate heat from other variation.
 4. **Investigate the Low ceiling** at about 68 FPS: run full screen and with display sync on and off.
