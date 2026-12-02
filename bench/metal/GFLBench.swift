@@ -32,7 +32,7 @@ let usage = """
 usage: gflbench [--preset low|medium|high|epic] [--resolution WIDTHxHEIGHT]
                 [--duration SECONDS] [--output FILE.csv]
                 [--shadows-scale 0..1] [--ao-scale 0..1] [--vsync]
-                [--upsample weighted|edge]
+                [--upsample weighted|edge|refine]
                 [--still FILE.png [--scene-time SECONDS]]
 
   --shadows-scale, --ao-scale  render that pass at a fraction of the output
@@ -40,10 +40,12 @@ usage: gflbench [--preset low|medium|high|epic] [--resolution WIDTHxHEIGHT]
                                upsample with a depth-aware filter
   --vsync                      sync to the display (off by default, so frame
                                times show the real cost of each frame)
-  --upsample weighted|edge     how reduced-resolution passes are filled back in:
-                               weighted (default, the original filter) or edge
+  --upsample MODE              how reduced-resolution passes are filled back in:
+                               weighted (default, the original filter), edge
                                (blends only samples on the same surface and
-                               computes edge pixels at full resolution)
+                               computes edge pixels at full resolution), or
+                               refine (edge, plus full resolution where the
+                               samples disagree, i.e. along shadow edges)
   --still FILE.png             render one frame and save it as a PNG instead of
                                benchmarking (no timing log is written)
   --scene-time SECONDS         where on the camera path the still is taken
@@ -130,7 +132,9 @@ func parseOptions() -> Options {
             options.vsync = true
         case "--upsample":
             let mode = value(flag)
-            guard mode == "weighted" || mode == "edge" else { fail("--upsample must be weighted or edge") }
+            guard ["weighted", "edge", "refine"].contains(mode) else {
+                fail("--upsample must be weighted, edge, or refine")
+            }
             options.upsample = mode
         case "--still":
             options.stillPath = value(flag)
@@ -152,7 +156,8 @@ func parseOptions() -> Options {
 
 // Must match `struct Params` in the shader source byte for byte: twelve
 // 4-byte fields, 48 bytes, no padding.
-// upsampleMode: 0 = depth-weighted bilinear (original), 1 = edge-aware.
+// upsampleMode: 0 = depth-weighted bilinear (original), 1 = edge-aware,
+// 2 = edge-aware plus full-resolution refinement where samples disagree.
 struct Params {
     var width: UInt32
     var height: UInt32
@@ -315,7 +320,7 @@ final class Bench: @unchecked Sendable {
                             marchSteps: quality.marchSteps, shadowSteps: quality.shadowSteps,
                             lightCount: quality.lightCount, aoDirections: quality.aoDirections,
                             aoSteps: quality.aoSteps, detailOctaves: quality.detailOctaves,
-                            upsampleMode: options.upsample == "edge" ? 1 : 0)
+                            upsampleMode: options.upsample == "refine" ? 2 : (options.upsample == "edge" ? 1 : 0))
         encoder.setBytes(&params, length: MemoryLayout<Params>.stride, index: 0)
         switch pass {
         case 0:
@@ -585,7 +590,7 @@ struct Params {
     int aoDirections;
     int aoSteps;
     int detailOctaves;
-    int upsampleMode;  // 0 = depth-weighted bilinear (original), 1 = edge-aware
+    int upsampleMode;  // 0 = depth-weighted bilinear (original), 1 = edge-aware, 2 = edge-aware + refine
 };
 
 constant float MAX_DIST = 80.0;
@@ -841,10 +846,16 @@ struct Upsampled {
 // matters at an object's base, where the object's side and the ground just
 // behind it are at almost the same depth. If no sample qualifies, the caller
 // computes the value at full resolution for this pixel.
+//
+// With refine set, it also gives up when the matching samples disagree
+// strongly: their values differ by more than 25% of the largest (plus a small
+// floor for dark areas). On one surface, neighbors two pixels apart differ
+// little unless a shadow edge runs between them, and a low-resolution pass
+// cannot place that edge, so those pixels are computed at full resolution too.
 Upsampled upsampleEdgeAware(texture2d<float, access::read> lo,
                             texture2d<float, access::read> positionIn,
                             texture2d<float, access::read> normalIn,
-                            uint2 gid, float depth, float3 n, constant Params &P) {
+                            uint2 gid, float depth, float3 n, bool refine, constant Params &P) {
     Upsampled result;
     uint lw = lo.get_width();
     uint lh = lo.get_height();
@@ -860,6 +871,9 @@ Upsampled upsampleEdgeAware(texture2d<float, access::read> lo,
     float tolerance = 0.05 * depth + 0.05;
     float4 sum = float4(0.0);
     float wsum = 0.0;
+    float lowest = 1e9;
+    float highest = -1e9;
+    int matches = 0;
     for (int dy = 0; dy <= 1; dy++) {
         for (int dx = 0; dx <= 1; dx++) {
             int2 c = clamp(base + int2(dx, dy), int2(0), int2(int(lw) - 1, int(lh) - 1));
@@ -872,12 +886,20 @@ Upsampled upsampleEdgeAware(texture2d<float, access::read> lo,
                 float bx = dx == 1 ? frac.x : 1.0 - frac.x;
                 float by = dy == 1 ? frac.y : 1.0 - frac.y;
                 float w = bx * by + 0.001;  // never exactly zero, so a lone match still counts
-                sum += lo.read(uint2(c)) * w;
+                float4 v = lo.read(uint2(c));
+                sum += v * w;
                 wsum += w;
+                float strength = max(max(v.r, v.g), v.b);
+                lowest = min(lowest, strength);
+                highest = max(highest, strength);
+                matches += 1;
             }
         }
     }
     result.valid = wsum > 0.0;
+    if (refine && matches >= 2 && highest - lowest > 0.25 * highest + 0.02) {
+        result.valid = false;  // a shadow edge runs between the samples
+    }
     result.value = result.valid ? sum / wsum : float4(0.0);
     return result;
 }
@@ -902,10 +924,11 @@ kernel void composite_kernel(texture2d<float, access::read> positionIn [[texture
         float3 n = normalIn.read(gid).xyz;
         float3 direct;
         float ao;
-        if (P.upsampleMode == 1) {
-            Upsampled light = upsampleEdgeAware(lightIn, positionIn, normalIn, gid, pos.w, n, P);
+        if (P.upsampleMode >= 1) {
+            bool refine = P.upsampleMode == 2;
+            Upsampled light = upsampleEdgeAware(lightIn, positionIn, normalIn, gid, pos.w, n, refine, P);
             direct = light.valid ? light.value.rgb : directLight(pos.xyz, n, P);
-            Upsampled occ = upsampleEdgeAware(aoIn, positionIn, normalIn, gid, pos.w, n, P);
+            Upsampled occ = upsampleEdgeAware(aoIn, positionIn, normalIn, gid, pos.w, n, refine, P);
             ao = occ.valid ? occ.value.r : ambientOcclusion(pos.xyz, n, P);
         } else {
             direct = upsample(lightIn, positionIn, gid, pos.w, P).rgb;
