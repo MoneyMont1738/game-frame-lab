@@ -1,0 +1,41 @@
+# Follow-up to metal_shadow_fix_edge: can the remaining image differences be
+# removed without giving back the speedup?
+#
+# The image check showed most remaining differences are sharp shadow edges
+# within one surface (contact shadows under the rings), where all four
+# low-resolution samples are on the same surface but straddle the shadow edge.
+#   fix-refine: half-resolution shadows; pixels whose same-surface samples
+#               disagree strongly are computed at full resolution.
+#   fix-75:     the simpler alternative: shadows at 75% width and height
+#               (56% of the pixels), original filter.
+#
+# Four variants captured alternately (baseline 1, fix 1, fix-refine 1, fix-75 1,
+# baseline 2, ...), so the MacBook Air warming up affects all of them equally.
+# About 40 minutes. Plug in and turn Low Power Mode off first.
+experiment: metal_shadow_refine
+description: >
+  gflbench at High 2560x1440: full-resolution shadows (baseline), half-resolution
+  shadows with the original filter (fix), half-resolution shadows refined at
+  shadow edges (fix-refine), and 75%-resolution shadows (fix-75).
+
+scene:
+  name: metal
+  launcher: gflbench
+  executable: bench/metal/gflbench
+  process_name: gflbench
+
+capture:
+  runs: 5           # per variant; 20 runs in total
+  duration_s: 60
+  warmup_s: 10
+  cooldown_s: 60
+
+variants:
+  baseline: []
+  fix: ["--shadows-scale", "0.5"]
+  fix-refine: ["--shadows-scale", "0.5", "--upsample", "refine"]
+  fix-75: ["--shadows-scale", "0.75"]
+
+matrix:
+  preset: [high]
+  resolution: [2560x1440]

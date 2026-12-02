@@ -228,3 +228,12 @@ def test_mac_power_warnings(batt, lpm, expected):
 def test_mac_power_warnings_tolerate_missing_pmset():
     from gfl.capture import mac_power_warnings
     assert mac_power_warnings(lambda cmd: "") == []
+
+
+def test_shipped_refine_config_alternates_four_variants():
+    exp = load_experiment(ROOT / "configs/metal_shadow_refine.yaml")
+    tags = [r.tag for r, i in exp.capture_order()][:8]
+    assert tags == ["baseline", "fix", "fix-refine", "fix-75"] * 2
+    args = {r.tag: r.extra_args for r in exp.expand()}
+    assert args["fix-refine"] == ("--shadows-scale", "0.5", "--upsample", "refine")
+    assert args["fix-75"] == ("--shadows-scale", "0.75")
