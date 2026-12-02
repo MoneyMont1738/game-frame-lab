@@ -361,7 +361,7 @@ Together, the two experiments show a complete optimization loop: measure where t
 
 ## 8. Next steps
 
-1. **Refine shadow edges at full resolution.** The remaining differences are mostly sharp shadow edges within one surface (section 5, "Where the differences actually are"). Extend the edge-aware filter so that when the four same-surface samples disagree strongly about the shadow, a shadow edge runs between them and that pixel is computed at full resolution. Only shadow-edge pixels pay the extra cost. Measure the cost and repeat the image check; compare with simply using more shadow pixels (`--shadows-scale 0.75`).
+1. **Refine shadow edges at full resolution** (set up: `--upsample refine` and `configs/metal_shadow_refine.yaml`). The remaining differences are mostly sharp shadow edges within one surface (section 5, "Where the differences actually are"). Extend the edge-aware filter so that when the four same-surface samples disagree strongly about the shadow, a shadow edge runs between them and that pixel is computed at full resolution. Only shadow-edge pixels pay the extra cost. Measure the cost and repeat the image check; compare with simply using more shadow pixels (`--shadows-scale 0.75`).
 2. **Fix the dark-slit rendering bug** by checking the neighboring grid cells, then re-measure, since the fix adds work to every pass.
 3. **Re-run the four noisy combinations** with a 60 second cooldown, to separate heat from other variation.
 4. **Investigate the Low ceiling** at about 68 FPS: run full screen and with display sync on and off.

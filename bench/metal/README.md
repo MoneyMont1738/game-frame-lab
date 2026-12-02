@@ -66,7 +66,7 @@ GPU, and is something to measure, not assume.
 | `--output` | gflbench.csv | log path; a `.json` file with the same name records device, OS, and settings |
 | `--shadows-scale`, `--ao-scale` | 1 | render that pass at a fraction of the resolution, then upsample with a depth-aware filter |
 | `--vsync` | off | sync to the display; off by default so frame times show each frame's real cost |
-| `--upsample` | weighted | how a reduced-resolution pass is filled back in: `weighted` (the original depth-weighted filter) or `edge` (blends only samples on the same surface, computes edge pixels at full resolution) |
+| `--upsample` | weighted | how a reduced-resolution pass is filled back in: `weighted` (the original depth-weighted filter), `edge` (blends only samples on the same surface, computes edge pixels at full resolution), or `refine` (`edge`, plus full resolution wherever the same-surface samples disagree, which is along shadow edges) |
 | `--still` | (off) | render one frame to a PNG instead of benchmarking |
 | `--scene-time` | 5 | where on the camera path the still is taken, in seconds; the same time always gives the same view |
 
@@ -176,3 +176,24 @@ gfl compare data/raw/metal_shadow_fix_edge_baseline-vs-fix-vs-fix-edge_<timestam
 
 The first comparison is the improved fix against the baseline; the second is
 what the edge handling costs compared with the first fix.
+
+### Follow-up: refining shadow edges
+
+The edge-aware filter barely changed the image: most remaining differences are
+sharp shadow edges within one surface, where all four samples are on the
+right surface but straddle the edge. `--upsample refine` also computes a pixel
+at full resolution when its same-surface samples disagree by more than 25%.
+`configs/metal_shadow_refine.yaml` compares it with the original fix and with
+the simpler option of 75% shadow resolution, alternately, about 40 minutes:
+
+```bash
+gfl run configs/metal_shadow_refine.yaml
+```
+
+```bash
+gfl compare "$(ls -d data/raw/metal_shadow_refine_* | tail -1)" --fix fix-refine
+```
+
+```bash
+gfl compare "$(ls -d data/raw/metal_shadow_refine_* | tail -1)" --fix fix-75
+```
